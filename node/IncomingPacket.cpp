@@ -1440,9 +1440,11 @@ bool IncomingPacket::_doPUSH_DIRECT_PATHS(const RuntimeEnvironment* RR, void* tP
 
 		switch (addrType) {
 			case ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT: {
-				// PROTOTYPE port window hint: ver(1) lo(2) hi(2)
-				if ((addrLen >= 5) && ((*this)[ptr] == 1)) {
-					peer->onWindowHint(at<uint16_t>(ptr + 1), at<uint16_t>(ptr + 3), now);
+				// PROTOTYPE port window hint v2: ver(1)=2 lo(2) hi(2) ipv4(4)
+				if ((addrLen >= 9) && ((*this)[ptr] == 2)) {
+					uint32_t hip = 0;
+					memcpy(&hip, field(ptr + 5, 4), 4);
+					peer->onWindowHint(at<uint16_t>(ptr + 1), at<uint16_t>(ptr + 3), hip, now);
 				}
 			} break;
 			case 4: {

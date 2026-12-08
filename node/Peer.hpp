@@ -245,7 +245,7 @@ class Peer {
 	/**
 	 * PROTOTYPE: store the port window the peer advertised for its own external ports (from a PUSH_DIRECT_PATHS hint entry)
 	 */
-	void onWindowHint(unsigned int lo, unsigned int hi, int64_t now);
+	void onWindowHint(unsigned int lo, unsigned int hi, uint32_t ip, int64_t now);
 
 	/**
 	 * Try a memorized or statically defined path if any are known
@@ -772,8 +772,9 @@ class Peer {
 	void _pwpBuildEcho();
 
 	struct _WindowHint {
-		_WindowHint() : lo(0), hi(0), ts(0) {}
+		_WindowHint() : lo(0), hi(0), ip(0), ts(0) {}
 		unsigned int lo, hi;
+		uint32_t ip;	// the external IPv4 address (raw bytes) the peer says the window applies to
 		int64_t ts;
 	};
 	_WindowHint _hint;

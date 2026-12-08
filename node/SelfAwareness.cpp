@@ -107,7 +107,7 @@ void SelfAwareness::iam(void* tPtr, const Address& reporter, const int64_t recei
 	}
 }
 
-bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi)
+bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi, uint32_t* ipOut)
 {
 	Mutex::Lock _l(_phy_m);
 	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
@@ -158,6 +158,7 @@ bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigne
 	}
 	*lo = (unsigned int)l;
 	*hi = (unsigned int)h;
+	*ipOut = ip;
 	return true;
 }
 

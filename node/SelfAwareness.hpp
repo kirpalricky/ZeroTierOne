@@ -54,10 +54,11 @@ class SelfAwareness {
 	 * there is nothing to predict.
 	 *
 	 * @param localSocket The socket the window is wanted for (the one used toward the peer)
+	 * @param ip Set to the external IPv4 address (4 raw bytes, network order) the window applies to
 	 * @return False if there are fewer than 2 samples for that socket, all of them name the same port, or the window would be
 	 *         wider than ZT_PWP_MAX_WINDOW
 	 */
-	bool estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi);
+	bool estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi, uint32_t* ip);
 
 	/**
 	 * Clean up database periodically

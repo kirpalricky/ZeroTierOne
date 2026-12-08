@@ -22,6 +22,21 @@
 #include "Trace.hpp"
 #include "Utils.hpp"
 
+static void pwpIpStr(uint32_t ip, char* out)
+{
+	const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip);
+	snprintf(out, 20, "%u.%u.%u.%u", (unsigned int)b[0], (unsigned int)b[1], (unsigned int)b[2], (unsigned int)b[3]);
+}
+
+static void pwpLogLine(const char* line)
+{
+	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
+	if (lf) {
+		fprintf(lf, "%s\n", line);
+		fclose(lf);
+	}
+}
+
 static void pwpLog(const char* fmt, long long a, long long b, long long c, long long d)
 {
 	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
@@ -256,6 +271,7 @@ void Peer::received(
 					if (count) {
 						// PROTOTYPE: while relayed, also tell the peer which external port window our NAT is handing out
 						unsigned int hlo = 0, hhi = 0;
+						uint32_t hip = 0;
 						int64_t hintSock = -1;
 						{
 							Mutex::Lock _hl(_paths_m);
@@ -263,18 +279,22 @@ void Peer::received(
 								hintSock = _rdv[0].localSocket;
 							}
 						}
-						if ((hops != 0) && (hintSock != -1) && ((outp->size() + 16) < 1200) && RR->sa->estimatePortWindow(now, hintSock, &hlo, &hhi)) {
+						if ((hops != 0) && (hintSock != -1) && ((outp->size() + 16) < 1200) && RR->sa->estimatePortWindow(now, hintSock, &hlo, &hhi, &hip)) {
 							outp->append((uint8_t)0);	 // no flags
 							outp->append((uint16_t)0);	 // no extensions
 							outp->append((uint8_t)ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT);
-							outp->append((uint8_t)5);
-							outp->append((uint8_t)1);	 // version
+							outp->append((uint8_t)9);
+							outp->append((uint8_t)2);	 // version 2: ver, lo, hi, external IPv4 the window applies to
 							outp->append((uint16_t)hlo);
 							outp->append((uint16_t)hhi);
+							outp->append(&hip, 4);
 							++count;
 							if ((now - _lastHintSentLog) > 60000) {
 								_lastHintSentLog = now;
-								pwpLog("%lld HINT-TX window=%lld-%lld width=%lld\n", now, hlo, hhi, (long long)hhi - (long long)hlo + 1);
+								char ipb[24], line[160];
+								pwpIpStr(hip, ipb);
+								snprintf(line, sizeof(line), "%lld HINT-TX window=%u-%u width=%lld ip=%s", (long long)now, hlo, hhi, (long long)hhi - (long long)hlo + 1, ipb);
+								pwpLogLine(line);
 							}
 						}
 						Metrics::pkt_push_direct_paths_out++;
@@ -578,14 +598,18 @@ void Peer::_pwpBuildEcho()
 	}
 }
 
-void Peer::onWindowHint(unsigned int lo, unsigned int hi, int64_t now)
+void Peer::onWindowHint(unsigned int lo, unsigned int hi, uint32_t ip, int64_t now)
 {
 	Mutex::Lock _l(_paths_m);
-	if ((_hint.lo != lo) || (_hint.hi != hi) || ((now - _hint.ts) > 60000)) {
-		pwpLog("%lld HINT-RX window=%lld-%lld width=%lld\n", now, lo, hi, (long long)hi - (long long)lo + 1);
+	if ((_hint.lo != lo) || (_hint.hi != hi) || (_hint.ip != ip) || ((now - _hint.ts) > 60000)) {
+		char ipb[24], line[160];
+		pwpIpStr(ip, ipb);
+		snprintf(line, sizeof(line), "%lld HINT-RX window=%u-%u width=%lld ip=%s", (long long)now, lo, hi, (long long)hi - (long long)lo + 1, ipb);
+		pwpLogLine(line);
 	}
 	_hint.lo = lo;
 	_hint.hi = hi;
+	_hint.ip = ip;
 	_hint.ts = now;
 }
 
@@ -641,6 +665,9 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		else if ((lo < 1024) || (hi > 65535) || (hi < lo) || ((hi - lo + 1) > ZT_PWP_MAX_WINDOW)) {
 			reason = 4;
 		}
+		else if ((r.address.ss_family != AF_INET) || (memcmp(r.address.rawIpData(), &_hint.ip, 4) != 0)) {
+			reason = 6;	  // the RENDEZVOUS address is not the external IP the peer advertised the window for (stale after an IP change, or not the same NAT)
+		}
 		else {
 			unsigned int recent = 0;
 			for (int i = 0; i < 4; ++i) {
@@ -655,7 +682,15 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		if (reason != _pwpLastReason) {
 			_pwpLastReason = reason;
 			if (reason) {
-				pwpLog("%lld WAIT reason=%lld(1=holdoff 2=relay<20s 3=no fresh RENDEZVOUS 4=bad window 5=4 attempts/hour) rdvAgeMs=%lld noPathMs=%lld\n", now, reason, (r.rdvTime ? (now - r.rdvTime) : -1), now - _pwp.noPathSince);
+				char rip[24] = "-", hip[24], line[240];
+				if (r.address.ss_family == AF_INET) {
+					uint32_t ri = 0;
+					memcpy(&ri, r.address.rawIpData(), 4);
+					pwpIpStr(ri, rip);
+				}
+				pwpIpStr(_hint.ip, hip);
+				snprintf(line, sizeof(line), "%lld WAIT reason=%d(1=holdoff 2=relay<20s 3=no fresh RENDEZVOUS 4=bad window 5=4 attempts/hour 6=RENDEZVOUS IP != hint IP) rdvAgeMs=%lld noPathMs=%lld rdvIp=%s hintIp=%s", (long long)now, reason, (long long)(r.rdvTime ? (now - r.rdvTime) : -1), (long long)(now - _pwp.noPathSince), rip, hip);
+				pwpLogLine(line);
 			}
 		}
 		if (reason) {
@@ -673,7 +708,14 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		_pwp.startedAt = now;
 		_pwp.active = true;
 		_pwp.attemptTs[_pwp.attemptIdx++ % 4] = now;
-		pwpLog("%lld START window=%lld-%lld pps=%lld\n", now, lo, hi, pps);
+		{
+			char tip[24], line[160];
+			uint32_t ti = 0;
+			memcpy(&ti, _pwp.ip.rawIpData(), 4);
+			pwpIpStr(ti, tip);
+			snprintf(line, sizeof(line), "%lld START window=%u-%u pps=%u target=%s", (long long)now, lo, hi, pps, tip);
+			pwpLogLine(line);
+		}
 	}
 	const unsigned int n = hi - lo + 1;
 	unsigned long want = (unsigned long)(((now - _pwp.passStart) * (int64_t)pps) / 1000) + 1;
