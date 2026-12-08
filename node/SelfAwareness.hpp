@@ -68,6 +68,17 @@ class SelfAwareness {
 	bool lastSurface(int64_t localSocket, uint32_t* ip, unsigned int* port, int64_t* ts);
 
 	/**
+	 * PROTOTYPE (patch 985): the local sockets a trusted root has reported an external IPv4 port for, at the current external IP
+	 *
+	 * The peer may be aiming at any of them (2026-12-05: the sweep went out of the RENDEZVOUS socket, the peer was aiming at three others).
+	 *
+	 * @param first Socket to list first (the one the RENDEZVOUS arrived on), or -1
+	 * @param out Receives up to max distinct socket ids
+	 * @return Number of ids written
+	 */
+	unsigned int candidateSockets(int64_t first, int64_t* out, unsigned int max);
+
+	/**
 	 * Clean up database periodically
 	 *
 	 * @param now Current time

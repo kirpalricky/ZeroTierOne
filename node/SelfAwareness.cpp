@@ -208,6 +208,54 @@ bool SelfAwareness::lastSurface(int64_t localSocket, uint32_t* ip, unsigned int*
 	return found;
 }
 
+unsigned int SelfAwareness::candidateSockets(int64_t first, int64_t* out, unsigned int max)
+{
+	Mutex::Lock _l(_phy_m);
+	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
+	unsigned int n = 0;
+	if ((! max) || (! total)) {
+		return 0;
+	}
+	// current external IP = the IP of the newest sample; only sockets reported at that IP can be what a peer is aiming at
+	int64_t newest = 0;
+	uint32_t ip = 0;
+	for (unsigned int i = 0; i < total; ++i) {
+		if (_samples[i].ts >= newest) {
+			newest = _samples[i].ts;
+			ip = _samples[i].ip;
+		}
+	}
+	if (first != -1) {
+		out[n++] = first;
+	}
+	// newest sample first, so that if there are more sockets than slots the most recently active ones are kept
+	for (unsigned int k = 0; (k < total) && (n < max); ++k) {
+		int64_t bestTs = -1;
+		unsigned int best = 0;
+		for (unsigned int i = 0; i < total; ++i) {
+			if ((_samples[i].ip != ip) || (_samples[i].ts <= bestTs)) {
+				continue;
+			}
+			bool seen = false;
+			for (unsigned int j = 0; j < n; ++j) {
+				if (out[j] == _samples[i].sock) {
+					seen = true;
+					break;
+				}
+			}
+			if (! seen) {
+				bestTs = _samples[i].ts;
+				best = i;
+			}
+		}
+		if (bestTs < 0) {
+			break;
+		}
+		out[n++] = _samples[best].sock;
+	}
+	return n;
+}
+
 std::vector<InetAddress> SelfAwareness::whoami()
 {
 	std::vector<InetAddress> surfaceAddresses;

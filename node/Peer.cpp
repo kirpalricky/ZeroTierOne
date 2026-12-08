@@ -614,6 +614,20 @@ void Peer::_pwpBuildEcho()
 	}
 }
 
+// patch 985: log which local socket (and the external port a root last saw for it) a sweep pass goes out of
+void Peer::_pwpLogSock(int64_t now, unsigned int pass, int64_t sock)
+{
+	char sip[24] = "-", line[160];
+	uint32_t sipRaw = 0;
+	unsigned int sport = 0;
+	int64_t sts = 0;
+	if (RR->sa->lastSurface(sock, &sipRaw, &sport, &sts)) {
+		pwpIpStr(sipRaw, sip);
+	}
+	snprintf(line, sizeof(line), "%lld PASS %u sock=%lld sockSurface=%s:%u", (long long)now, pass, (long long)sock, sip, sport);
+	pwpLogLine(line);
+}
+
 void Peer::onWindowHint(unsigned int lo, unsigned int hi, uint32_t ip, int64_t now)
 {
 	Mutex::Lock _l(_paths_m);
@@ -743,7 +757,15 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			return false;
 		}
 		_pwp.ip = r.address;
-		_pwp.sock = r.localSocket;
+		// patch 985: the peer may be aiming at any of our sockets (2026-12-05 the sweep went out of the RENDEZVOUS socket, external
+		// port 49521, while the peer aimed at 23411/26125/34582/37464 and four sweeps missed), so give each known socket one pass
+		_pwp.nsocks = RR->sa->candidateSockets(r.localSocket, _pwp.socks, 4);
+		if (_pwp.nsocks == 0) {
+			_pwp.socks[0] = r.localSocket;
+			_pwp.nsocks = 1;
+		}
+		_pwp.maxPass = (_pwp.nsocks < 2) ? 2 : _pwp.nsocks;
+		_pwp.sock = _pwp.socks[0];
 		_pwp.pass = 1;
 		_pwp.sent = 0;
 		_pwp.passStart = now;
@@ -769,8 +791,9 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			if (RR->sa->lastSurface(_pwp.sock, &sipRaw, &sport, &sts)) {
 				pwpIpStr(sipRaw, sip);
 			}
-			snprintf(line, sizeof(line), "%lld START-SRC sweepSock=%lld sockSurface=%s:%u sockSurfaceAgeMs=%lld rdvAt=%s/%u rdvAgeMs=%lld", (long long)now, (long long)_pwp.sock, sip, sport, (long long)(sts ? (now - sts) : -1), rb, r.address.port(), (long long)(now - r.rdvTime));
+			snprintf(line, sizeof(line), "%lld START-SRC sweepSock=%lld sockSurface=%s:%u sockSurfaceAgeMs=%lld rdvAt=%s/%u rdvAgeMs=%lld socks=%u passes=%u", (long long)now, (long long)_pwp.sock, sip, sport, (long long)(sts ? (now - sts) : -1), rb, r.address.port(), (long long)(now - r.rdvTime), _pwp.nsocks, _pwp.maxPass);
 			pwpLogLine(line);
+			_pwpLogSock(now, 1, _pwp.sock);
 		}
 		_pwp.sendFail = 0;
 	}
@@ -788,11 +811,13 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		++_pwp.sent;
 	}
 	if (_pwp.sent >= n) {
-		if (_pwp.pass < 2) {
+		if (_pwp.pass < _pwp.maxPass) {
 			_pwpBuildEcho();
 			++_pwp.pass;
 			_pwp.passStart = now;
 			_pwp.sent = 0;
+			_pwp.sock = _pwp.socks[(_pwp.pass - 1) % _pwp.nsocks];	// patch 985: next pass goes out of the next socket
+			_pwpLogSock(now, _pwp.pass, _pwp.sock);
 		}
 		else {
 			_pwp.active = false;

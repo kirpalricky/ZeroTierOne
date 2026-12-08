@@ -753,10 +753,11 @@ class Peer {
 	void _followThroughRendezvous(void* tPtr, int64_t now);
 
 	struct _Pwp {
-		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0), fails(0), attemptIdx(0), sendFail(0)
+		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0), fails(0), attemptIdx(0), sendFail(0), nsocks(0), maxPass(2)
 		{
 			for (int i = 0; i < 4; ++i) {
 				attemptTs[i] = 0;
+				socks[i] = -1;
 			}
 		}
 		bool active;
@@ -774,6 +775,9 @@ class Peer {
 		int64_t attemptTs[4];	  // start times of the last 4 attempts (at most 4 attempts per hour)
 		unsigned int attemptIdx;
 		unsigned int sendFail;	 // patch 984, diagnostics only: putPacket calls that reported failure during the current attempt
+		int64_t socks[4];		 // patch 985: the local sockets the sweep goes out of, one pass each (socks[0] = the RENDEZVOUS socket)
+		unsigned int nsocks;
+		unsigned int maxPass;	 // patch 985: max(2, nsocks)
 	};
 	_Pwp _pwp;
 
@@ -787,6 +791,7 @@ class Peer {
 	};
 	_RdvLog _rdvLog;
 	void _pwpBuildEcho();
+	void _pwpLogSock(int64_t now, unsigned int pass, int64_t sock);	  // patch 985
 
 	struct _WindowHint {
 		_WindowHint() : lo(0), hi(0), ip(0), ts(0) {}
