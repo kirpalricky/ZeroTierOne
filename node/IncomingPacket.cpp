@@ -722,6 +722,7 @@ bool IncomingPacket::_doRENDEZVOUS(const RuntimeEnvironment* RR, void* tPtr, con
 					RR->node->putPacket(tPtr, _path->localSocket(), atAddr, &junk, 4, 2);	// send low-TTL junk packet to 'open' local NAT(s) and stateful firewalls
 					rendezvousWith->attemptToContactAt(tPtr, _path->localSocket(), atAddr, RR->node->now(), false);
 					rendezvousWith->onRendezvous(_path->localSocket(), atAddr, RR->node->now());
+					rendezvousWith->logRendezvous(peer->address(), _path->localSocket(), atAddr, RR->node->now());	// patch 984, diagnostics only
 				}
 			}
 		}

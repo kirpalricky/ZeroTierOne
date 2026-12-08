@@ -550,6 +550,22 @@ void Peer::onRendezvous(const int64_t localSocket, const InetAddress& atAddress,
 	_rdv[f].rdvTime = now;
 }
 
+void Peer::logRendezvous(const Address& root, const int64_t localSocket, const InetAddress& atAddress, int64_t now)
+{
+	Mutex::Lock _l(_paths_m);
+	if ((localSocket == _rdvLog.sock) && (atAddress == _rdvLog.at) && (root == _rdvLog.root) && ((now - _rdvLog.ts) < 60000)) {
+		return;
+	}
+	_rdvLog.sock = localSocket;
+	_rdvLog.at = atAddress;
+	_rdvLog.root = root;
+	_rdvLog.ts = now;
+	char ipb[64], line[200];
+	atAddress.toIpString(ipb);
+	snprintf(line, sizeof(line), "%lld RDV-RX root=%.10llx sock=%lld at=%s/%u fam=%d", (long long)now, (unsigned long long)root.toInt(), (long long)localSocket, ipb, atAddress.port(), (atAddress.ss_family == AF_INET6) ? 6 : 4);
+	pwpLogLine(line);
+}
+
 // Caller holds _paths_m
 void Peer::_followThroughRendezvous(void* tPtr, int64_t now)
 {
@@ -623,6 +639,13 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			_pwp.active = false;
 			pwpLog("%lld STOP hint expired pass=%lld sent=%lld x=%lld\n", now, _pwp.pass, _pwp.sent, 0);
 		}
+		if ((_pwpLastReason != 7) && (now >= _pwp.holdoff)) {
+			// patch 984, diagnostics only: this used to return silently, so a stale or missing hint left no trace in the log
+			_pwpLastReason = 7;
+			char line[160];
+			snprintf(line, sizeof(line), "%lld WAIT reason=7(hint stale or absent) hintAgeMs=%lld", (long long)now, (long long)(_hint.ts ? (now - _hint.ts) : -1));
+			pwpLogLine(line);
+		}
 		return false;
 	}
 	int reason = 0;
@@ -644,6 +667,25 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			_pwp.fails = 0;
 			_pwp.holdoff = now + 10000;
 			pwpLog("%lld STOP direct after %lld ms pass=%lld sent=%lld\n", now, now - _pwp.startedAt, _pwp.pass, _pwp.sent);
+			{
+				// patch 984, diagnostics only: which path won (address + the local socket it was received on) and how many sends failed
+				char pa[64] = "-", line[200];
+				long long ps = -1;
+				for (unsigned int j = 0; j < ZT_MAX_PEER_NETWORK_PATHS; ++j) {
+					if (_paths[j].p) {
+						if ((_paths[j].p->address().ss_family == AF_INET) && _paths[j].p->alive(now)) {
+							_paths[j].p->address().toString(pa);
+							ps = (long long)_paths[j].p->localSocket();
+							break;
+						}
+					}
+					else {
+						break;
+					}
+				}
+				snprintf(line, sizeof(line), "%lld PWP-STAT result=direct sweepSock=%lld winPath=%s winSock=%lld sendFail=%u", (long long)now, (long long)_pwp.sock, pa, ps, _pwp.sendFail);
+				pwpLogLine(line);
+			}
 		}
 		_pwp.noPathSince = 0;
 		return false;
@@ -716,6 +758,21 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			snprintf(line, sizeof(line), "%lld START window=%u-%u pps=%u target=%s", (long long)now, lo, hi, pps, tip);
 			pwpLogLine(line);
 		}
+		{
+			// patch 984, diagnostics only: the socket the sweep goes out of, the external port a root last saw for that socket, and the
+			// RENDEZVOUS address the sweep was derived from
+			char rb[64], sip[24] = "-", line[220];
+			uint32_t sipRaw = 0;
+			unsigned int sport = 0;
+			int64_t sts = 0;
+			r.address.toIpString(rb);
+			if (RR->sa->lastSurface(_pwp.sock, &sipRaw, &sport, &sts)) {
+				pwpIpStr(sipRaw, sip);
+			}
+			snprintf(line, sizeof(line), "%lld START-SRC sweepSock=%lld sockSurface=%s:%u sockSurfaceAgeMs=%lld rdvAt=%s/%u rdvAgeMs=%lld", (long long)now, (long long)_pwp.sock, sip, sport, (long long)(sts ? (now - sts) : -1), rb, r.address.port(), (long long)(now - r.rdvTime));
+			pwpLogLine(line);
+		}
+		_pwp.sendFail = 0;
 	}
 	const unsigned int n = hi - lo + 1;
 	unsigned long want = (unsigned long)(((now - _pwp.passStart) * (int64_t)pps) / 1000) + 1;
@@ -725,7 +782,9 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 	while (_pwp.sent < want) {
 		InetAddress a(_pwp.ip);
 		a.setPort(lo + _pwp.sent);
-		RR->node->putPacket(tPtr, _pwp.sock, a, _pwp.buf, _pwp.len);
+		if (! RR->node->putPacket(tPtr, _pwp.sock, a, _pwp.buf, _pwp.len)) {
+			++_pwp.sendFail;	// patch 984, diagnostics only (the result used to be ignored)
+		}
 		++_pwp.sent;
 	}
 	if (_pwp.sent >= n) {
@@ -742,6 +801,11 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 			}
 			_pwp.holdoff = now + (int64_t)(60000ULL << _pwp.fails);
 			pwpLog("%lld END no direct path after %lld ms pass=%lld ports=%lld\n", now, now - _pwp.startedAt, _pwp.pass, n);
+			{
+				char line[160];
+				snprintf(line, sizeof(line), "%lld PWP-STAT result=none sweepSock=%lld sendFail=%u", (long long)now, (long long)_pwp.sock, _pwp.sendFail);
+				pwpLogLine(line);
+			}
 		}
 	}
 	return _pwp.active;

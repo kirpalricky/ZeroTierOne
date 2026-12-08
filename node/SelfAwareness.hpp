@@ -61,6 +61,13 @@ class SelfAwareness {
 	bool estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi, uint32_t* ip);
 
 	/**
+	 * PROTOTYPE diagnostics: newest external IPv4 port a trusted root reported for one local socket
+	 *
+	 * @return False if no sample exists for that socket
+	 */
+	bool lastSurface(int64_t localSocket, uint32_t* ip, unsigned int* port, int64_t* ts);
+
+	/**
 	 * Clean up database periodically
 	 *
 	 * @param now Current time

@@ -28,6 +28,29 @@
 
 namespace ZeroTier {
 
+// PROTOTYPE diagnostics (patch 984): why no port-window hint is produced. Logging only, rate limited to one line per 60 s per reason.
+static void pwpWinLog(int64_t now, const char* why, long long sock, long long n, long long minP, long long maxP, long long width)
+{
+	static int64_t lastTs[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const char* names[8] = { "few-samples", "no-sample-for-socket", "stale", "same-port", "too-wide", "", "", "" };
+	int idx = -1;
+	for (int i = 0; i < 5; ++i) {
+		if (strcmp(names[i], why) == 0) {
+			idx = i;
+			break;
+		}
+	}
+	if ((idx < 0) || ((now - lastTs[idx]) < 60000)) {
+		return;
+	}
+	lastTs[idx] = now;
+	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
+	if (lf) {
+		fprintf(lf, "%lld WIN-NOHINT why=%s sock=%lld n=%lld min=%lld max=%lld width=%lld\n", (long long)now, why, sock, n, minP, maxP, width);
+		fclose(lf);
+	}
+}
+
 class _ResetWithinScope {
   public:
 	_ResetWithinScope(void* tPtr, int64_t now, int inetAddressFamily, InetAddress::IpScope scope) : _now(now), _tPtr(tPtr), _family(inetAddressFamily), _scope(scope)
@@ -112,6 +135,7 @@ bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigne
 	Mutex::Lock _l(_phy_m);
 	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
 	if (total < 2) {
+		pwpWinLog(now, "few-samples", (long long)localSocket, total, 0, 0, 0);
 		return false;
 	}
 	// current external IP = the IP of the newest sample
@@ -124,9 +148,11 @@ bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigne
 		}
 	}
 	if (newest == 0) {
+		pwpWinLog(now, "no-sample-for-socket", (long long)localSocket, total, 0, 0, 0);
 		return false;
 	}
 	if ((now - newest) > 1800000) {
+		pwpWinLog(now, "stale", (long long)localSocket, total, 0, 0, (long long)((now - newest) / 1000));
 		return false;
 	}
 	unsigned int n = 0, minP = 65535, maxP = 0;
@@ -142,6 +168,7 @@ bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigne
 		}
 	}
 	if ((n < 2) || (minP == maxP)) {
+		pwpWinLog(now, (n < 2) ? "few-samples" : "same-port", (long long)localSocket, n, minP, maxP, 0);
 		return false;	 // too few reports, or every root saw the same port: one mapping, nothing to predict
 	}
 	const int64_t growth = (int64_t)(150 * ((now - newest) + 300000)) / 60000;
@@ -154,12 +181,31 @@ bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigne
 		h = 65535;
 	}
 	if ((h < l) || ((h - l + 1) > ZT_PWP_MAX_WINDOW)) {
+		pwpWinLog(now, "too-wide", (long long)localSocket, n, minP, maxP, (long long)(h - l + 1));
 		return false;
 	}
 	*lo = (unsigned int)l;
 	*hi = (unsigned int)h;
 	*ipOut = ip;
 	return true;
+}
+
+bool SelfAwareness::lastSurface(int64_t localSocket, uint32_t* ip, unsigned int* port, int64_t* ts)
+{
+	Mutex::Lock _l(_phy_m);
+	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
+	int64_t newest = 0;
+	bool found = false;
+	for (unsigned int i = 0; i < total; ++i) {
+		if ((_samples[i].sock == localSocket) && (_samples[i].ts >= newest)) {
+			newest = _samples[i].ts;
+			*ip = _samples[i].ip;
+			*port = _samples[i].port;
+			*ts = _samples[i].ts;
+			found = true;
+		}
+	}
+	return found;
 }
 
 std::vector<InetAddress> SelfAwareness::whoami()

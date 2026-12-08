@@ -232,6 +232,12 @@ class Peer {
 	void onRendezvous(const int64_t localSocket, const InetAddress& atAddress, int64_t now);
 
 	/**
+	 * PROTOTYPE diagnostics (patch 984): log a RENDEZVOUS this peer got from a root (which root, which local socket, which address),
+	 * once per change or per 60 s. Logging only; changes no state that affects behaviour.
+	 */
+	void logRendezvous(const Address& root, const int64_t localSocket, const InetAddress& atAddress, int64_t now);
+
+	/**
 	 * PROTOTYPE: sweep one ECHO over peer_ip:[lo..hi] from the socket of the latest RENDEZVOUS
 	 *
 	 * Called from Node::processBackgroundTasks for every peer. Starts a sweep when the peer advertised a port window less than 90 s ago,
@@ -747,7 +753,7 @@ class Peer {
 	void _followThroughRendezvous(void* tPtr, int64_t now);
 
 	struct _Pwp {
-		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0), fails(0), attemptIdx(0)
+		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0), fails(0), attemptIdx(0), sendFail(0)
 		{
 			for (int i = 0; i < 4; ++i) {
 				attemptTs[i] = 0;
@@ -767,8 +773,19 @@ class Peer {
 		unsigned int fails;		  // consecutive attempts that ended without a direct path (backoff 60 s x 2^fails, max 32 min)
 		int64_t attemptTs[4];	  // start times of the last 4 attempts (at most 4 attempts per hour)
 		unsigned int attemptIdx;
+		unsigned int sendFail;	 // patch 984, diagnostics only: putPacket calls that reported failure during the current attempt
 	};
 	_Pwp _pwp;
+
+	// patch 984, diagnostics only: last logged RENDEZVOUS (dedupe for logRendezvous)
+	struct _RdvLog {
+		_RdvLog() : sock(-1), ts(0) {}
+		int64_t sock;
+		InetAddress at;
+		Address root;
+		int64_t ts;
+	};
+	_RdvLog _rdvLog;
 	void _pwpBuildEcho();
 
 	struct _WindowHint {
