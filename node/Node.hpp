@@ -355,6 +355,11 @@ class Node : public NetworkController::Sender {
 
 	volatile int64_t _now;
 	int64_t _lastPingCheck;
+	// PROTOTYPE port-window probe hint (read from /tmp/zt-pwp every 2 s): "<peer address hex> <lo> <hi> <pps>"
+	int64_t _pwpLastRead = 0;
+	uint64_t _pwpPeer = 0;
+	unsigned int _pwpLo = 0, _pwpHi = 0, _pwpPps = 0;
+	bool _pwpBusy = false;
 	int64_t _lastGratuitousPingCheck;
 	int64_t _lastHousekeepingRun;
 	int64_t _lastMemoizedTraceSettings;

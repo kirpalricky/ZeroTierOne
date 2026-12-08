@@ -320,6 +320,31 @@ ZT_ResultCode Node::processBackgroundTasks(void* tptr, int64_t now, volatile int
 	_now = now;
 	Mutex::Lock bl(_backgroundTasksLock);
 
+	// PROTOTYPE port-window probe: hint file + tick
+	if ((now - _pwpLastRead) >= 2000) {
+		_pwpLastRead = now;
+		_pwpPeer = 0;
+		FILE* hf = fopen("/tmp/zt-pwp", "r");
+		if (hf) {
+			unsigned long long pa = 0;
+			unsigned int lo = 0, hi = 0, pps = 0;
+			if (fscanf(hf, "%llx %u %u %u", &pa, &lo, &hi, &pps) == 4) {
+				_pwpPeer = (uint64_t)pa;
+				_pwpLo = lo;
+				_pwpHi = hi;
+				_pwpPps = pps;
+			}
+			fclose(hf);
+		}
+	}
+	_pwpBusy = false;
+	if (_pwpPeer) {
+		const SharedPtr<Peer> pwpPeer(RR->topology->getPeer(tptr, Address(_pwpPeer)));
+		if (pwpPeer) {
+			_pwpBusy = pwpPeer->pwpTick(tptr, now, _pwpLo, _pwpHi, _pwpPps);
+		}
+	}
+
 	// Process background bond tasks
 	unsigned long bondCheckInterval = ZT_PING_CHECK_INTERVAL;
 	if (RR->bc->inUse()) {
@@ -450,6 +475,12 @@ ZT_ResultCode Node::processBackgroundTasks(void* tptr, int64_t now, volatile int
 
 	try {
 		*nextBackgroundTaskDeadline = now + (int64_t)std::max(std::min(bondCheckInterval, std::min(timeUntilNextPingCheck, RR->sw->doTimerTasks(tptr, now))), (unsigned long)ZT_CORE_TIMER_TASK_GRANULARITY);
+		if (_pwpBusy) {
+			const int64_t pwpCap = now + (int64_t)ZT_CORE_TIMER_TASK_GRANULARITY;
+			if (*nextBackgroundTaskDeadline > pwpCap) {
+				*nextBackgroundTaskDeadline = pwpCap;
+			}
+		}
 	}
 	catch (...) {
 		return ZT_RESULT_FATAL_ERROR_INTERNAL;

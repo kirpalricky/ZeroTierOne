@@ -6,6 +6,7 @@
  * https://www.zerotier.com/
  */
 
+#include <stdio.h>
 #include "Peer.hpp"
 
 #include "../version.h"
@@ -494,6 +495,7 @@ void Peer::onRendezvous(const int64_t localSocket, const InetAddress& atAddress,
 	_rdv[f].address = atAddress;
 	_rdv[f].followUntil = now + ZT_RENDEZVOUS_FOLLOW_DURATION;
 	_rdv[f].lastTry = now;	 // the first attempt was just made by the RENDEZVOUS handler
+	_rdv[f].rdvTime = now;
 }
 
 // Caller holds _paths_m
@@ -531,6 +533,104 @@ void Peer::_followThroughRendezvous(void* tPtr, int64_t now)
 			attemptToContactAt(tPtr, r.localSocket, r.address, now, false);
 		}
 	}
+}
+
+static void pwpLog(const char* fmt, long long a, long long b, long long c, long long d)
+{
+	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
+	if (lf) {
+		fprintf(lf, fmt, a, b, c, d);
+		fclose(lf);
+	}
+}
+
+void Peer::_pwpBuildEcho()
+{
+	Packet outp(_id.address(), RR->identity.address(), Packet::VERB_ECHO);
+	outp.armor(_key, true, false, aesKeysIfSupported(), _id);
+	RR->node->expectReplyTo(outp.packetId());
+	_pwp.len = (outp.size() <= sizeof(_pwp.buf)) ? outp.size() : 0;
+	if (_pwp.len) {
+		memcpy(_pwp.buf, outp.data(), _pwp.len);
+	}
+}
+
+bool Peer::pwpTick(void* tPtr, int64_t now, unsigned int lo, unsigned int hi, unsigned int pps)
+{
+	Mutex::Lock _l(_paths_m);
+	bool haveDirect = false;
+	for (unsigned int i = 0; i < ZT_MAX_PEER_NETWORK_PATHS; ++i) {
+		if (_paths[i].p) {
+			if ((_paths[i].p->address().ss_family == AF_INET) && _paths[i].p->alive(now)) {
+				haveDirect = true;
+				break;
+			}
+		}
+		else {
+			break;
+		}
+	}
+	if (haveDirect) {
+		if (_pwp.active) {
+			_pwp.active = false;
+			_pwp.holdoff = now + 10000;
+			pwpLog("%lld STOP direct after %lld ms pass=%lld sent=%lld\n", now, now - _pwp.startedAt, _pwp.pass, _pwp.sent);
+		}
+		_pwp.noPathSince = 0;
+		return false;
+	}
+	if (_pwp.noPathSince == 0) {
+		_pwp.noPathSince = now;
+	}
+	if (! _pwp.active) {
+		if ((now < _pwp.holdoff) || ((now - _pwp.noPathSince) < 20000) || RR->node->lowBandwidthModeEnabled()) {
+			return false;
+		}
+		const _Rendezvous& r = _rdv[0];
+		if ((! r.address) || (r.localSocket == -1) || ((now - r.rdvTime) > 60000)) {
+			return false;
+		}
+		if ((lo < 1024) || (hi > 65535) || (hi < lo) || ((hi - lo + 1) > 8192) || (pps < 20) || (pps > 1000)) {
+			return false;
+		}
+		_pwpBuildEcho();
+		if (! _pwp.len) {
+			return false;
+		}
+		_pwp.ip = r.address;
+		_pwp.sock = r.localSocket;
+		_pwp.pass = 1;
+		_pwp.sent = 0;
+		_pwp.passStart = now;
+		_pwp.startedAt = now;
+		_pwp.active = true;
+		pwpLog("%lld START window=%lld-%lld pps=%lld\n", now, lo, hi, pps);
+	}
+	const unsigned int n = hi - lo + 1;
+	unsigned long want = (unsigned long)(((now - _pwp.passStart) * (int64_t)pps) / 1000) + 1;
+	if (want > n) {
+		want = n;
+	}
+	while (_pwp.sent < want) {
+		InetAddress a(_pwp.ip);
+		a.setPort(lo + _pwp.sent);
+		RR->node->putPacket(tPtr, _pwp.sock, a, _pwp.buf, _pwp.len);
+		++_pwp.sent;
+	}
+	if (_pwp.sent >= n) {
+		if (_pwp.pass < 2) {
+			_pwpBuildEcho();
+			++_pwp.pass;
+			_pwp.passStart = now;
+			_pwp.sent = 0;
+		}
+		else {
+			_pwp.active = false;
+			_pwp.holdoff = now + 120000;
+			pwpLog("%lld END no direct path after %lld ms pass=%lld ports=%lld\n", now, now - _pwp.startedAt, _pwp.pass, n);
+		}
+	}
+	return _pwp.active;
 }
 
 void Peer::tryMemorizedPath(void* tPtr, int64_t now)

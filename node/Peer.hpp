@@ -232,6 +232,17 @@ class Peer {
 	void onRendezvous(const int64_t localSocket, const InetAddress& atAddress, int64_t now);
 
 	/**
+	 * PROTOTYPE: sweep one ECHO over peer_ip:[lo..hi] from the socket of the latest RENDEZVOUS
+	 *
+	 * Called from Node::processBackgroundTasks. Starts a sweep when the peer has had no alive direct IPv4 path for 20 s and a
+	 * RENDEZVOUS no older than 60 s exists; the target IP is the RENDEZVOUS address's IP only. At most 2 passes per attempt,
+	 * then 120 s hold-off. Stops as soon as a direct path is alive.
+	 *
+	 * @return True while a sweep is running (the caller should tick again within ZT_CORE_TIMER_TASK_GRANULARITY)
+	 */
+	bool pwpTick(void* tPtr, int64_t now, unsigned int lo, unsigned int hi, unsigned int pps);
+
+	/**
 	 * Try a memorized or statically defined path if any are known
 	 *
 	 * Under the hood this is done periodically based on ZT_TRY_MEMORIZED_PATH_INTERVAL.
@@ -719,15 +730,33 @@ class Peer {
 
 	// Most recent RENDEZVOUS address per family ([0] = IPv4, [1] = IPv6), protected by _paths_m
 	struct _Rendezvous {
-		_Rendezvous() : localSocket(-1), followUntil(0), lastTry(0) {}
+		_Rendezvous() : localSocket(-1), followUntil(0), lastTry(0), rdvTime(0) {}
 		int64_t localSocket;
 		InetAddress address;
 		int64_t followUntil;
 		int64_t lastTry;
+		int64_t rdvTime;
 	};
 	_Rendezvous _rdv[2];
 
 	void _followThroughRendezvous(void* tPtr, int64_t now);
+
+	struct _Pwp {
+		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0) {}
+		bool active;
+		int64_t noPathSince;
+		int64_t holdoff;
+		int64_t passStart;
+		int64_t startedAt;
+		unsigned int pass;
+		unsigned int sent;
+		InetAddress ip;
+		int64_t sock;
+		unsigned int len;
+		uint8_t buf[128];
+	};
+	_Pwp _pwp;
+	void _pwpBuildEcho();
 	Mutex _bond_m;
 
 	bool _isLeaf;
