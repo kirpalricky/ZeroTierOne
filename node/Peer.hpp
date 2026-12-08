@@ -220,6 +220,18 @@ class Peer {
 	void attemptToContactAt(void* tPtr, const int64_t localSocket, const InetAddress& atAddress, int64_t now, bool sendFullHello);
 
 	/**
+	 * Remember a relay-supplied (RENDEZVOUS) address for this peer so that the contact attempt can be repeated
+	 *
+	 * The repeats are sent from doPingAndKeepalive() from the same local socket to the same address, every
+	 * ZT_RENDEZVOUS_FOLLOW_INTERVAL for ZT_RENDEZVOUS_FOLLOW_DURATION, until a direct path of that address family is alive.
+	 *
+	 * @param localSocket Local socket the RENDEZVOUS (and the first attempt) used
+	 * @param atAddress Address supplied by the relay
+	 * @param now Current time
+	 */
+	void onRendezvous(const int64_t localSocket, const InetAddress& atAddress, int64_t now);
+
+	/**
 	 * Try a memorized or statically defined path if any are known
 	 *
 	 * Under the hood this is done periodically based on ZT_TRY_MEMORIZED_PATH_INTERVAL.
@@ -704,6 +716,18 @@ class Peer {
 
 	_PeerPath _paths[ZT_MAX_PEER_NETWORK_PATHS];
 	Mutex _paths_m;
+
+	// Most recent RENDEZVOUS address per family ([0] = IPv4, [1] = IPv6), protected by _paths_m
+	struct _Rendezvous {
+		_Rendezvous() : localSocket(-1), followUntil(0), lastTry(0) {}
+		int64_t localSocket;
+		InetAddress address;
+		int64_t followUntil;
+		int64_t lastTry;
+	};
+	_Rendezvous _rdv[2];
+
+	void _followThroughRendezvous(void* tPtr, int64_t now);
 	Mutex _bond_m;
 
 	bool _isLeaf;

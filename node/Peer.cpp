@@ -483,6 +483,56 @@ void Peer::attemptToContactAt(void* tPtr, const int64_t localSocket, const InetA
 	}
 }
 
+void Peer::onRendezvous(const int64_t localSocket, const InetAddress& atAddress, int64_t now)
+{
+	if (RR->node->lowBandwidthModeEnabled()) {
+		return;
+	}
+	const int f = (atAddress.ss_family == AF_INET6) ? 1 : 0;
+	Mutex::Lock _l(_paths_m);
+	_rdv[f].localSocket = localSocket;
+	_rdv[f].address = atAddress;
+	_rdv[f].followUntil = now + ZT_RENDEZVOUS_FOLLOW_DURATION;
+	_rdv[f].lastTry = now;	 // the first attempt was just made by the RENDEZVOUS handler
+}
+
+// Caller holds _paths_m
+void Peer::_followThroughRendezvous(void* tPtr, int64_t now)
+{
+	for (int f = 0; f < 2; ++f) {
+		_Rendezvous& r = _rdv[f];
+		if ((r.followUntil == 0) || (! r.address)) {
+			continue;
+		}
+		if (now >= r.followUntil) {
+			r.followUntil = 0;
+			continue;
+		}
+		// Stop as soon as a direct path of this family is alive
+		const int family = (f == 1) ? AF_INET6 : AF_INET;
+		bool haveDirect = false;
+		for (unsigned int i = 0; i < ZT_MAX_PEER_NETWORK_PATHS; ++i) {
+			if (_paths[i].p) {
+				if ((_paths[i].p->address().ss_family == family) && _paths[i].p->alive(now)) {
+					haveDirect = true;
+					break;
+				}
+			}
+			else {
+				break;
+			}
+		}
+		if (haveDirect) {
+			r.followUntil = 0;
+			continue;
+		}
+		if ((now - r.lastTry) >= (ZT_RENDEZVOUS_FOLLOW_INTERVAL - 500)) {
+			r.lastTry = now;
+			attemptToContactAt(tPtr, r.localSocket, r.address, now, false);
+		}
+	}
+}
+
 void Peer::tryMemorizedPath(void* tPtr, int64_t now)
 {
 	if ((now - _lastTriedMemorizedPath) >= ZT_TRY_MEMORIZED_PATH_INTERVAL) {
@@ -592,6 +642,7 @@ unsigned int Peer::doPingAndKeepalive(void* tPtr, int64_t now)
 				deletionOccurred = false;
 			}
 		}
+		_followThroughRendezvous(tPtr, now);
 #ifndef ZT_NO_PEER_METRICS
 		uint16_t alive_path_count_tmp = 0, dead_path_count_tmp = 0;
 		for (unsigned int i = 0; i < ZT_MAX_PEER_NETWORK_PATHS; ++i) {

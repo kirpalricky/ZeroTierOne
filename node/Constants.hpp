@@ -538,6 +538,20 @@
 #define ZT_MIN_UNITE_INTERVAL 30000
 
 /**
+ * After a RENDEZVOUS, repeat the contact attempt this often ...
+ *
+ * RENDEZVOUS is sent by a relay at most every ZT_MIN_UNITE_INTERVAL. The attempt it triggers is a
+ * single packet; a lost packet, or a peer whose NAT filter opens a moment later, costs a whole
+ * interval. The attempt is repeated from the same local socket to the same relay-supplied address.
+ */
+#define ZT_RENDEZVOUS_FOLLOW_INTERVAL 5000
+
+/**
+ * ... for this long (6 packets per RENDEZVOUS in total), stopping early once a direct path is alive
+ */
+#define ZT_RENDEZVOUS_FOLLOW_DURATION 30000
+
+/**
  * How often should peers try memorized or statically defined paths?
  */
 #define ZT_TRY_MEMORIZED_PATH_INTERVAL 30000
