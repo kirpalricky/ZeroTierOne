@@ -46,6 +46,16 @@ class SelfAwareness {
 	std::vector<InetAddress> whoami();
 
 	/**
+	 * PROTOTYPE: estimate the range of external UDP ports this node's NAT is currently handing out
+	 *
+	 * Uses the surface ports that trusted reporters (roots) saw in the last 30 minutes for the current external IPv4 address:
+	 * [lowest - 1500, highest + 1000 + growth], where growth = 150 ports/min over the age of the newest sample plus 5 minutes.
+	 *
+	 * @return False if there are fewer than 2 samples or the window would be wider than ZT_PWP_MAX_WINDOW
+	 */
+	bool estimatePortWindow(int64_t now, unsigned int* lo, unsigned int* hi);
+
+	/**
 	 * Clean up database periodically
 	 *
 	 * @param now Current time
@@ -92,6 +102,14 @@ class SelfAwareness {
 
 	Hashtable<PhySurfaceKey, PhySurfaceEntry> _phy;
 	Mutex _phy_m;
+
+	struct PortSample {
+		int64_t ts;
+		uint32_t ip;
+		unsigned int port;
+	};
+	PortSample _samples[24];
+	unsigned int _sampleCount = 0;   // total recorded; the ring position is _sampleCount % 24
 };
 
 }	// namespace ZeroTier

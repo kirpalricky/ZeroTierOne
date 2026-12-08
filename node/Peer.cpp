@@ -22,6 +22,15 @@
 #include "Trace.hpp"
 #include "Utils.hpp"
 
+static void pwpLog(const char* fmt, long long a, long long b, long long c, long long d)
+{
+	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
+	if (lf) {
+		fprintf(lf, fmt, a, b, c, d);
+		fclose(lf);
+	}
+}
+
 namespace ZeroTier {
 
 static unsigned char s_freeRandomByteCounter = 0;
@@ -245,6 +254,22 @@ void Peer::received(
 						++p;
 					}
 					if (count) {
+						// PROTOTYPE: while relayed, also tell the peer which external port window our NAT is handing out
+						unsigned int hlo = 0, hhi = 0;
+						if ((hops != 0) && ((outp->size() + 16) < 1200) && RR->sa->estimatePortWindow(now, &hlo, &hhi)) {
+							outp->append((uint8_t)0);	 // no flags
+							outp->append((uint16_t)0);	 // no extensions
+							outp->append((uint8_t)ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT);
+							outp->append((uint8_t)5);
+							outp->append((uint8_t)1);	 // version
+							outp->append((uint16_t)hlo);
+							outp->append((uint16_t)hhi);
+							++count;
+							if ((now - _lastHintSentLog) > 60000) {
+								_lastHintSentLog = now;
+								pwpLog("%lld HINT-TX window=%lld-%lld width=%lld\n", now, hlo, hhi, (long long)hhi - (long long)hlo + 1);
+							}
+						}
 						Metrics::pkt_push_direct_paths_out++;
 						outp->setAt(ZT_PACKET_IDX_PAYLOAD, (uint16_t)count);
 						outp->compress();
@@ -535,15 +560,6 @@ void Peer::_followThroughRendezvous(void* tPtr, int64_t now)
 	}
 }
 
-static void pwpLog(const char* fmt, long long a, long long b, long long c, long long d)
-{
-	FILE* lf = fopen("/tmp/zt-pwp.log", "a");
-	if (lf) {
-		fprintf(lf, fmt, a, b, c, d);
-		fclose(lf);
-	}
-}
-
 void Peer::_pwpBuildEcho()
 {
 	Packet outp(_id.address(), RR->identity.address(), Packet::VERB_ECHO);
@@ -555,9 +571,30 @@ void Peer::_pwpBuildEcho()
 	}
 }
 
-bool Peer::pwpTick(void* tPtr, int64_t now, unsigned int lo, unsigned int hi, unsigned int pps)
+void Peer::onWindowHint(unsigned int lo, unsigned int hi, int64_t now)
 {
 	Mutex::Lock _l(_paths_m);
+	if ((_hint.lo != lo) || (_hint.hi != hi) || ((now - _hint.ts) > 60000)) {
+		pwpLog("%lld HINT-RX window=%lld-%lld width=%lld\n", now, lo, hi, (long long)hi - (long long)lo + 1);
+	}
+	_hint.lo = lo;
+	_hint.hi = hi;
+	_hint.ts = now;
+}
+
+bool Peer::pwpTick(void* tPtr, int64_t now)
+{
+	Mutex::Lock _l(_paths_m);
+	const bool hintOk = (_hint.ts != 0) && ((now - _hint.ts) <= 90000);
+	const unsigned int lo = _hint.lo, hi = _hint.hi, pps = ZT_PWP_PPS;
+	if (! hintOk) {
+		if (_pwp.active) {
+			_pwp.active = false;
+			pwpLog("%lld STOP hint expired pass=%lld sent=%lld x=%lld\n", now, _pwp.pass, _pwp.sent, 0);
+		}
+		return false;
+	}
+	int reason = 0;
 	bool haveDirect = false;
 	for (unsigned int i = 0; i < ZT_MAX_PEER_NETWORK_PATHS; ++i) {
 		if (_paths[i].p) {
@@ -583,14 +620,26 @@ bool Peer::pwpTick(void* tPtr, int64_t now, unsigned int lo, unsigned int hi, un
 		_pwp.noPathSince = now;
 	}
 	if (! _pwp.active) {
-		if ((now < _pwp.holdoff) || ((now - _pwp.noPathSince) < 20000) || RR->node->lowBandwidthModeEnabled()) {
-			return false;
-		}
 		const _Rendezvous& r = _rdv[0];
-		if ((! r.address) || (r.localSocket == -1) || ((now - r.rdvTime) > 60000)) {
-			return false;
+		if ((now < _pwp.holdoff) || RR->node->lowBandwidthModeEnabled()) {
+			reason = 1;
 		}
-		if ((lo < 1024) || (hi > 65535) || (hi < lo) || ((hi - lo + 1) > 8192) || (pps < 20) || (pps > 1000)) {
+		else if ((now - _pwp.noPathSince) < 20000) {
+			reason = 2;
+		}
+		else if ((! r.address) || (r.localSocket == -1) || ((now - r.rdvTime) > 60000)) {
+			reason = 3;
+		}
+		else if ((lo < 1024) || (hi > 65535) || (hi < lo) || ((hi - lo + 1) > ZT_PWP_MAX_WINDOW)) {
+			reason = 4;
+		}
+		if (reason != _pwpLastReason) {
+			_pwpLastReason = reason;
+			if (reason) {
+				pwpLog("%lld WAIT reason=%lld(1=holdoff 2=relay<20s 3=no fresh RENDEZVOUS 4=bad window) rdvAgeMs=%lld noPathMs=%lld\n", now, reason, (r.rdvTime ? (now - r.rdvTime) : -1), now - _pwp.noPathSince);
+			}
+		}
+		if (reason) {
 			return false;
 		}
 		_pwpBuildEcho();

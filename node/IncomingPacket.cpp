@@ -1439,6 +1439,12 @@ bool IncomingPacket::_doPUSH_DIRECT_PATHS(const RuntimeEnvironment* RR, void* tP
 		unsigned int addrLen = (*this)[ptr++];
 
 		switch (addrType) {
+			case ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT: {
+				// PROTOTYPE port window hint: ver(1) lo(2) hi(2)
+				if ((addrLen >= 5) && ((*this)[ptr] == 1)) {
+					peer->onWindowHint(at<uint16_t>(ptr + 1), at<uint16_t>(ptr + 3), now);
+				}
+			} break;
 			case 4: {
 				const InetAddress a(field(ptr, 4), 4, at<uint16_t>(ptr + 4));
 				if (((flags & ZT_PUSH_DIRECT_PATHS_FLAG_FORGET_PATH) == 0) &&												  // not being told to forget

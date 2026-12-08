@@ -61,6 +61,17 @@ void SelfAwareness::iam(void* tPtr, const Address& reporter, const int64_t recei
 	Mutex::Lock _l(_phy_m);
 	PhySurfaceEntry& entry = _phy[PhySurfaceKey(reporter, receivedOnLocalSocket, reporterPhysicalAddress, scope)];
 
+	// PROTOTYPE: remember each moment a trusted root reports a new or changed external IPv4 port
+	if (trusted && (myPhysicalAddress.ss_family == AF_INET) && (scope == InetAddress::IP_SCOPE_GLOBAL)) {
+		if ((entry.ts == 0) || (entry.mySurface.ss_family != AF_INET) || (entry.mySurface != myPhysicalAddress)) {
+			PortSample& ps = _samples[_sampleCount % 24];
+			++_sampleCount;
+			ps.ts = now;
+			memcpy(&ps.ip, myPhysicalAddress.rawIpData(), 4);
+			ps.port = myPhysicalAddress.port();
+		}
+	}
+
 	if ((trusted) && ((now - entry.ts) < ZT_SELFAWARENESS_ENTRY_TIMEOUT) && (! entry.mySurface.ipsEqual(myPhysicalAddress))) {
 		// Changes to external surface reported by trusted peers causes path reset in this scope
 		RR->t->resettingPathsInScope(tPtr, reporter, reporterPhysicalAddress, myPhysicalAddress, scope);
@@ -93,6 +104,57 @@ void SelfAwareness::iam(void* tPtr, const Address& reporter, const int64_t recei
 		entry.ts = now;
 		entry.trusted = trusted;
 	}
+}
+
+bool SelfAwareness::estimatePortWindow(int64_t now, unsigned int* lo, unsigned int* hi)
+{
+	Mutex::Lock _l(_phy_m);
+	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
+	if (total < 2) {
+		return false;
+	}
+	// current external IP = the IP of the newest sample
+	int64_t newest = 0;
+	uint32_t ip = 0;
+	for (unsigned int i = 0; i < total; ++i) {
+		if (_samples[i].ts >= newest) {
+			newest = _samples[i].ts;
+			ip = _samples[i].ip;
+		}
+	}
+	if ((now - newest) > 1800000) {
+		return false;
+	}
+	unsigned int n = 0, minP = 65535, maxP = 0;
+	for (unsigned int i = 0; i < total; ++i) {
+		if ((_samples[i].ip == ip) && ((now - _samples[i].ts) <= 1800000)) {
+			++n;
+			if (_samples[i].port < minP) {
+				minP = _samples[i].port;
+			}
+			if (_samples[i].port > maxP) {
+				maxP = _samples[i].port;
+			}
+		}
+	}
+	if (n < 2) {
+		return false;
+	}
+	const int64_t growth = (int64_t)(150 * ((now - newest) + 300000)) / 60000;
+	int64_t l = (int64_t)minP - 1500;
+	int64_t h = (int64_t)maxP + 1000 + growth;
+	if (l < 1024) {
+		l = 1024;
+	}
+	if (h > 65535) {
+		h = 65535;
+	}
+	if ((h < l) || ((h - l + 1) > ZT_PWP_MAX_WINDOW)) {
+		return false;
+	}
+	*lo = (unsigned int)l;
+	*hi = (unsigned int)h;
+	return true;
 }
 
 std::vector<InetAddress> SelfAwareness::whoami()

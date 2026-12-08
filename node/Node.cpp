@@ -320,29 +320,26 @@ ZT_ResultCode Node::processBackgroundTasks(void* tptr, int64_t now, volatile int
 	_now = now;
 	Mutex::Lock bl(_backgroundTasksLock);
 
-	// PROTOTYPE port-window probe: hint file + tick
-	if ((now - _pwpLastRead) >= 2000) {
-		_pwpLastRead = now;
-		_pwpPeer = 0;
-		FILE* hf = fopen("/tmp/zt-pwp", "r");
-		if (hf) {
-			unsigned long long pa = 0;
-			unsigned int lo = 0, hi = 0, pps = 0;
-			if (fscanf(hf, "%llx %u %u %u", &pa, &lo, &hi, &pps) == 4) {
-				_pwpPeer = (uint64_t)pa;
-				_pwpLo = lo;
-				_pwpHi = hi;
-				_pwpPps = pps;
+	// PROTOTYPE port-window probe tick for every peer that advertised a window
+	{
+		class _PwpTicker {
+		  public:
+			_PwpTicker(void* t, int64_t n) : tp(t), now(n), busy(false)
+			{
 			}
-			fclose(hf);
-		}
-	}
-	_pwpBusy = false;
-	if (_pwpPeer) {
-		const SharedPtr<Peer> pwpPeer(RR->topology->getPeer(tptr, Address(_pwpPeer)));
-		if (pwpPeer) {
-			_pwpBusy = pwpPeer->pwpTick(tptr, now, _pwpLo, _pwpHi, _pwpPps);
-		}
+			inline void operator()(Topology&, const SharedPtr<Peer>& p)
+			{
+				if (p->pwpTick(tp, now)) {
+					busy = true;
+				}
+			}
+			void* tp;
+			int64_t now;
+			bool busy;
+		};
+		_PwpTicker pwpt(tptr, now);
+		RR->topology->eachPeer<_PwpTicker&>(pwpt);
+		_pwpBusy = pwpt.busy;
 	}
 
 	// Process background bond tasks

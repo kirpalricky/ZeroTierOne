@@ -234,13 +234,18 @@ class Peer {
 	/**
 	 * PROTOTYPE: sweep one ECHO over peer_ip:[lo..hi] from the socket of the latest RENDEZVOUS
 	 *
-	 * Called from Node::processBackgroundTasks. Starts a sweep when the peer has had no alive direct IPv4 path for 20 s and a
-	 * RENDEZVOUS no older than 60 s exists; the target IP is the RENDEZVOUS address's IP only. At most 2 passes per attempt,
+	 * Called from Node::processBackgroundTasks for every peer. Starts a sweep when the peer advertised a port window less than 90 s ago,
+	 * has had no alive direct IPv4 path for 20 s and a RENDEZVOUS no older than 60 s exists; the target IP is the RENDEZVOUS address's IP only. At most 2 passes per attempt,
 	 * then 120 s hold-off. Stops as soon as a direct path is alive.
 	 *
 	 * @return True while a sweep is running (the caller should tick again within ZT_CORE_TIMER_TASK_GRANULARITY)
 	 */
-	bool pwpTick(void* tPtr, int64_t now, unsigned int lo, unsigned int hi, unsigned int pps);
+	bool pwpTick(void* tPtr, int64_t now);
+
+	/**
+	 * PROTOTYPE: store the port window the peer advertised for its own external ports (from a PUSH_DIRECT_PATHS hint entry)
+	 */
+	void onWindowHint(unsigned int lo, unsigned int hi, int64_t now);
 
 	/**
 	 * Try a memorized or statically defined path if any are known
@@ -757,6 +762,15 @@ class Peer {
 	};
 	_Pwp _pwp;
 	void _pwpBuildEcho();
+
+	struct _WindowHint {
+		_WindowHint() : lo(0), hi(0), ts(0) {}
+		unsigned int lo, hi;
+		int64_t ts;
+	};
+	_WindowHint _hint;
+	int64_t _lastHintSentLog = 0;
+	int _pwpLastReason = 0;
 	Mutex _bond_m;
 
 	bool _isLeaf;

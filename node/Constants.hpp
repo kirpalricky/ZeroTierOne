@@ -552,6 +552,18 @@
 #define ZT_RENDEZVOUS_FOLLOW_DURATION 30000
 
 /**
+ * PROTOTYPE: PUSH_DIRECT_PATHS entry type carrying a port window hint (version 1: ver(1) lo(2) hi(2)). Unknown entry
+ * types are skipped by every 1.x receiver (the entry loop only handles types 4 and 6 and then advances by addrLen).
+ */
+#define ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT 0x50
+
+/**
+ * PROTOTYPE: sweep rate in packets per second, and the largest window that may be advertised or swept
+ */
+#define ZT_PWP_PPS 250
+#define ZT_PWP_MAX_WINDOW 8192
+
+/**
  * How often should peers try memorized or statically defined paths?
  */
 #define ZT_TRY_MEMORIZED_PATH_INTERVAL 30000
