@@ -256,7 +256,14 @@ void Peer::received(
 					if (count) {
 						// PROTOTYPE: while relayed, also tell the peer which external port window our NAT is handing out
 						unsigned int hlo = 0, hhi = 0;
-						if ((hops != 0) && ((outp->size() + 16) < 1200) && RR->sa->estimatePortWindow(now, &hlo, &hhi)) {
+						int64_t hintSock = -1;
+						{
+							Mutex::Lock _hl(_paths_m);
+							if (_rdv[0].address && (_rdv[0].localSocket != -1) && ((now - _rdv[0].rdvTime) <= 120000)) {
+								hintSock = _rdv[0].localSocket;
+							}
+						}
+						if ((hops != 0) && (hintSock != -1) && ((outp->size() + 16) < 1200) && RR->sa->estimatePortWindow(now, hintSock, &hlo, &hhi)) {
 							outp->append((uint8_t)0);	 // no flags
 							outp->append((uint16_t)0);	 // no extensions
 							outp->append((uint8_t)ZT_PUSH_DIRECT_PATHS_ADDR_TYPE_PWP_HINT);
@@ -610,6 +617,7 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 	if (haveDirect) {
 		if (_pwp.active) {
 			_pwp.active = false;
+			_pwp.fails = 0;
 			_pwp.holdoff = now + 10000;
 			pwpLog("%lld STOP direct after %lld ms pass=%lld sent=%lld\n", now, now - _pwp.startedAt, _pwp.pass, _pwp.sent);
 		}
@@ -633,10 +641,21 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		else if ((lo < 1024) || (hi > 65535) || (hi < lo) || ((hi - lo + 1) > ZT_PWP_MAX_WINDOW)) {
 			reason = 4;
 		}
+		else {
+			unsigned int recent = 0;
+			for (int i = 0; i < 4; ++i) {
+				if (_pwp.attemptTs[i] && ((now - _pwp.attemptTs[i]) < 3600000)) {
+					++recent;
+				}
+			}
+			if (recent >= 4) {
+				reason = 5;
+			}
+		}
 		if (reason != _pwpLastReason) {
 			_pwpLastReason = reason;
 			if (reason) {
-				pwpLog("%lld WAIT reason=%lld(1=holdoff 2=relay<20s 3=no fresh RENDEZVOUS 4=bad window) rdvAgeMs=%lld noPathMs=%lld\n", now, reason, (r.rdvTime ? (now - r.rdvTime) : -1), now - _pwp.noPathSince);
+				pwpLog("%lld WAIT reason=%lld(1=holdoff 2=relay<20s 3=no fresh RENDEZVOUS 4=bad window 5=4 attempts/hour) rdvAgeMs=%lld noPathMs=%lld\n", now, reason, (r.rdvTime ? (now - r.rdvTime) : -1), now - _pwp.noPathSince);
 			}
 		}
 		if (reason) {
@@ -653,6 +672,7 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		_pwp.passStart = now;
 		_pwp.startedAt = now;
 		_pwp.active = true;
+		_pwp.attemptTs[_pwp.attemptIdx++ % 4] = now;
 		pwpLog("%lld START window=%lld-%lld pps=%lld\n", now, lo, hi, pps);
 	}
 	const unsigned int n = hi - lo + 1;
@@ -675,7 +695,10 @@ bool Peer::pwpTick(void* tPtr, int64_t now)
 		}
 		else {
 			_pwp.active = false;
-			_pwp.holdoff = now + 120000;
+			if (_pwp.fails < 5) {
+				++_pwp.fails;
+			}
+			_pwp.holdoff = now + (int64_t)(60000ULL << _pwp.fails);
 			pwpLog("%lld END no direct path after %lld ms pass=%lld ports=%lld\n", now, now - _pwp.startedAt, _pwp.pass, n);
 		}
 	}

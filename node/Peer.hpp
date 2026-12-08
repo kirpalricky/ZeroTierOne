@@ -747,7 +747,12 @@ class Peer {
 	void _followThroughRendezvous(void* tPtr, int64_t now);
 
 	struct _Pwp {
-		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0) {}
+		_Pwp() : active(false), noPathSince(0), holdoff(0), passStart(0), startedAt(0), pass(0), sent(0), sock(-1), len(0), fails(0), attemptIdx(0)
+		{
+			for (int i = 0; i < 4; ++i) {
+				attemptTs[i] = 0;
+			}
+		}
 		bool active;
 		int64_t noPathSince;
 		int64_t holdoff;
@@ -759,6 +764,9 @@ class Peer {
 		int64_t sock;
 		unsigned int len;
 		uint8_t buf[128];
+		unsigned int fails;		  // consecutive attempts that ended without a direct path (backoff 60 s x 2^fails, max 32 min)
+		int64_t attemptTs[4];	  // start times of the last 4 attempts (at most 4 attempts per hour)
+		unsigned int attemptIdx;
 	};
 	_Pwp _pwp;
 	void _pwpBuildEcho();

@@ -67,6 +67,7 @@ void SelfAwareness::iam(void* tPtr, const Address& reporter, const int64_t recei
 			PortSample& ps = _samples[_sampleCount % 24];
 			++_sampleCount;
 			ps.ts = now;
+			ps.sock = receivedOnLocalSocket;
 			memcpy(&ps.ip, myPhysicalAddress.rawIpData(), 4);
 			ps.port = myPhysicalAddress.port();
 		}
@@ -106,7 +107,7 @@ void SelfAwareness::iam(void* tPtr, const Address& reporter, const int64_t recei
 	}
 }
 
-bool SelfAwareness::estimatePortWindow(int64_t now, unsigned int* lo, unsigned int* hi)
+bool SelfAwareness::estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi)
 {
 	Mutex::Lock _l(_phy_m);
 	const unsigned int total = (_sampleCount < 24) ? _sampleCount : 24;
@@ -117,17 +118,20 @@ bool SelfAwareness::estimatePortWindow(int64_t now, unsigned int* lo, unsigned i
 	int64_t newest = 0;
 	uint32_t ip = 0;
 	for (unsigned int i = 0; i < total; ++i) {
-		if (_samples[i].ts >= newest) {
+		if ((_samples[i].sock == localSocket) && (_samples[i].ts >= newest)) {
 			newest = _samples[i].ts;
 			ip = _samples[i].ip;
 		}
+	}
+	if (newest == 0) {
+		return false;
 	}
 	if ((now - newest) > 1800000) {
 		return false;
 	}
 	unsigned int n = 0, minP = 65535, maxP = 0;
 	for (unsigned int i = 0; i < total; ++i) {
-		if ((_samples[i].ip == ip) && ((now - _samples[i].ts) <= 1800000)) {
+		if ((_samples[i].sock == localSocket) && (_samples[i].ip == ip) && ((now - _samples[i].ts) <= 1800000)) {
 			++n;
 			if (_samples[i].port < minP) {
 				minP = _samples[i].port;
@@ -137,8 +141,8 @@ bool SelfAwareness::estimatePortWindow(int64_t now, unsigned int* lo, unsigned i
 			}
 		}
 	}
-	if (n < 2) {
-		return false;
+	if ((n < 2) || (minP == maxP)) {
+		return false;	 // too few reports, or every root saw the same port: one mapping, nothing to predict
 	}
 	const int64_t growth = (int64_t)(150 * ((now - newest) + 300000)) / 60000;
 	int64_t l = (int64_t)minP - 1500;

@@ -48,12 +48,16 @@ class SelfAwareness {
 	/**
 	 * PROTOTYPE: estimate the range of external UDP ports this node's NAT is currently handing out
 	 *
-	 * Uses the surface ports that trusted reporters (roots) saw in the last 30 minutes for the current external IPv4 address:
-	 * [lowest - 1500, highest + 1000 + growth], where growth = 150 ports/min over the age of the newest sample plus 5 minutes.
+	 * Uses the surface ports that trusted reporters (roots) saw for ONE local socket in the last 30 minutes at the current external
+	 * IPv4 address: [lowest - 1500, highest + 1000 + growth], where growth = 150 ports/min over the age of the newest sample plus
+	 * 5 minutes. If every report for that socket names the same port the NAT keeps one mapping for it (endpoint independent) and
+	 * there is nothing to predict.
 	 *
-	 * @return False if there are fewer than 2 samples or the window would be wider than ZT_PWP_MAX_WINDOW
+	 * @param localSocket The socket the window is wanted for (the one used toward the peer)
+	 * @return False if there are fewer than 2 samples for that socket, all of them name the same port, or the window would be
+	 *         wider than ZT_PWP_MAX_WINDOW
 	 */
-	bool estimatePortWindow(int64_t now, unsigned int* lo, unsigned int* hi);
+	bool estimatePortWindow(int64_t now, int64_t localSocket, unsigned int* lo, unsigned int* hi);
 
 	/**
 	 * Clean up database periodically
@@ -105,6 +109,7 @@ class SelfAwareness {
 
 	struct PortSample {
 		int64_t ts;
+		int64_t sock;
 		uint32_t ip;
 		unsigned int port;
 	};
